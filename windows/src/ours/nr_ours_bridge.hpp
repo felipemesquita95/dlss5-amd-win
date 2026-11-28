@@ -1,0 +1,43 @@
+// windows/src/ours: the one door from our modules into the plugin's D3D12 evaluate (nr_asi_main.cpp).
+//
+// A module that hands NR an upscaler's inputs (colour, depth, motion vectors, exposure, output, scalars) fills an
+// NGX-style parameter block and calls evaluate_upscaler() on the game's command list. The plugin then runs the NR chain
+// exactly as on the OptiScaler route - before the upscaler (NRHookPoint = 1), after it (0) or at Present with the
+// call's depth and motion vectors as guides (2) - and calls `upscaler` to do the upscaling itself, with the colour
+// the block holds at that moment ("Color": NR's answer when NR ran before it).
+#pragma once
+
+#include "nr_ngx_abi.hpp"
+
+#include <windows.h>
+
+namespace nr::ours {
+
+using UpscalerFn = NVSDK_NGX_Result(NR_NGX_MSABI*)(ID3D12GraphicsCommandList*, const NVSDK_NGX_Handle*,
+                                                   NVSDK_NGX_Parameter*, void*);
+
+struct UpscalerInputs {
+    bool colour_readable = true;   // colour in NON_PIXEL_SHADER_RESOURCE at the call (FSR 2: COMPUTE_READ)
+    bool motion_readable = true;   // motion vectors too
+};
+
+// Runs the NR chain around one upscaler call. `caller`: the module the call came from (for the log). Thread-safe in the
+// same way as OptiScaler's evaluate is.
+NVSDK_NGX_Result evaluate_upscaler(UpscalerFn upscaler, HMODULE caller, ID3D12GraphicsCommandList* cmd,
+                                   const NVSDK_NGX_Handle* handle, NVSDK_NGX_Parameter* params, const UpscalerInputs& in);
+
+// Our modules, installed once MinHook runs (nr_asi_main.cpp, after OptiScaler's exports are hooked).
+void install_modules();
+
+// What the FSR 2 route sees (nr_fsr2_hook.cpp), for the OSD.
+struct Fsr2Status {
+    bool hooked = false;            // ffxFsr2ContextDispatch hooked
+    unsigned long long frames = 0;  // dispatches seen
+    unsigned render_w = 0, render_h = 0, out_w = 0, out_h = 0;   // the last dispatch's
+};
+Fsr2Status fsr2_status();
+
+// Our lines in NR Control's OSD and its key (nr_ours_osd.cpp).
+void install_osd();
+
+}  // namespace nr::ours

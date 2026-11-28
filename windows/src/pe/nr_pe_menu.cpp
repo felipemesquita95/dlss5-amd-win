@@ -91,6 +91,7 @@ namespace nr::pe::menu {
 namespace {
 std::atomic<void (*)()> g_extra_diagnostics{nullptr};   // set_extra_diagnostics
 std::atomic<void (*)()> g_extra_network{nullptr};       // set_extra_network
+std::atomic<void (*)()> g_extra_osd{nullptr};           // set_extra_osd (windows/src/ours)
 using nr::lang::tr;
 using nr::lang::tr_text;
 
@@ -581,7 +582,10 @@ struct Menu {
     void draw_osd() {
         nr::control_ui::check_letters();   // (the OSD is drawn with the menu closed too)
         const nr::control::Shared* s = shared();
-        nr::control_ui::osd_window("##nr-osd", 0, [&] { nr::control_ui::draw_osd_lines(s, osd_mode); });
+        nr::control_ui::osd_window("##nr-osd", 0, [&] {
+            nr::control_ui::draw_osd_lines(s, osd_mode);
+            if (auto draw = g_extra_osd.load()) draw();
+        });
     }
 
     // The menu's draw data (or the OSD's alone), after the backend's NewFrame.
@@ -2076,6 +2080,7 @@ void install_now() {
 
 void set_extra_diagnostics(void (*draw)()) { g_extra_diagnostics = draw; }
 void set_extra_network(void (*draw)()) { g_extra_network = draw; }
+void set_extra_osd(void (*draw)()) { g_extra_osd = draw; }
 
 void abandon_at_exit() {
     for (auto& [k, v] : g_vulkan) (void)v.release();

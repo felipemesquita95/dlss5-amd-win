@@ -66,6 +66,7 @@
 #include "nr_test_fault.hpp"
 #include "nr_vram_ledger.hpp"
 #include "nr_vk_receipts.hpp"
+#include "ours/nr_ours_bridge.hpp"   // windows/src/ours: our modules (FSR 2 route)
 
 #include <vulkan/vk_layer.h>
 #include <windows.h>
@@ -4706,9 +4707,11 @@ void run_after(ID3D12GraphicsCommandList* cmd, ID3D12Device* device, Tracked& t,
     transition(cmd, f.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, st.output);
 }
 
-NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const NVSDK_NGX_Handle* h,
-                                          NVSDK_NGX_Parameter* p, void* callback) {
-    if (t_inside || !cmd || !h || !p) return real_evaluate(cmd, h, p, callback);
+// The D3D12 evaluate, with the upscaler that runs after NR given as `real` and the module that called it as `caller`:
+// OptiScaler's exported evaluate (hk_evaluate below) and, in windows/src/ours, a game's own FSR 2 (nr_fsr2_hook.cpp).
+NVSDK_NGX_Result evaluate_with(PFN_Evaluate real, HMODULE caller, ID3D12GraphicsCommandList* cmd, const NVSDK_NGX_Handle* h,
+                               NVSDK_NGX_Parameter* p, void* callback) {
+    if (t_inside || !cmd || !h || !p) return real(cmd, h, p, callback);
     struct Inside { Inside() { ++t_inside; } ~Inside() { --t_inside; } } inside;
     const int tr = trace_step();
     if (tr) nr::pe::trace_arm();   // and the command lists' executions, hand-overs and Presents that follow
@@ -4733,9 +4736,6 @@ NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const 
     if (t.feature < 0) {
         // Not seen at create: one of OptiScaler's own FSR / FidelityFX features (its inlined CreateFeature:
         // SuperSampling), or a feature made before this module was loaded (by what the call carries)
-        HMODULE caller = nullptr;
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(__builtin_return_address(0)), &caller);
         t.feature = caller == g_opti ? kFeatureSuperSampling
                                      : unseen_feature([p](const char* n) { return get_resource(p, n) != nullptr; });
         log("[nr] OptiScaler feature %u first seen at an evaluate from %s: taken as %s", h->Id,
@@ -4754,11 +4754,11 @@ NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const 
         }
         guard.unlock();
         if (dlssg_queue) dlssg_layers(cmd, dlssg_back, dlssg_queue, generated >= 1 && generated < 8 ? generated : 1u);
-        return real_evaluate(cmd, h, p, callback);
+        return real(cmd, h, p, callback);
     }
     if (t.feature != kFeatureSuperSampling && t.feature != kFeatureRayReconstruction) {
         guard.unlock();
-        return real_evaluate(cmd, h, p, callback);
+        return real(cmd, h, p, callback);
     }
     Frame f;
     if (!read_frame(p, t, f)) {
@@ -4768,7 +4768,7 @@ NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const 
                 h->Id);
         }
         guard.unlock();
-        return real_evaluate(cmd, h, p, callback);
+        return real(cmd, h, p, callback);
     }
     const std::shared_ptr<const Chain> chain = chain_now();
     match_layers(t, *chain);
@@ -4776,7 +4776,7 @@ NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const 
     ID3D12Device* device = nullptr;
     if (FAILED(cmd->GetDevice(IID_PPV_ARGS(&device))) || !device) {
         guard.unlock();
-        return real_evaluate(cmd, h, p, callback);
+        return real(cmd, h, p, callback);
     }
     struct Dev { ID3D12Device* d; ~Dev() { d->Release(); } } hold{device};
     menu_once(device);   // NR Control (above), if no swap chain of the game's was seen first
@@ -4791,7 +4791,7 @@ NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const 
         // the pair there (PresentShot)
         late_capture(cmd, device, f, st);
         guard.unlock();
-        return real_evaluate(cmd, h, p, callback);
+        return real(cmd, h, p, callback);
     }
     const bool nr_on = nr::dlssnr::frame_keys();
 
@@ -4813,7 +4813,7 @@ NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const 
         p->Set("DLSS.Input.Color.Subrect.Base.Y", 0u);
     }
     if (tr) log("[nr] trace %d: %s; OptiScaler's evaluate next", tr, plan.before.empty() ? "no layer before the upscaler" : "the layers before the upscaler recorded");
-    const NVSDK_NGX_Result r = real_evaluate(cmd, h, p, callback);
+    const NVSDK_NGX_Result r = real(cmd, h, p, callback);
     if (tr) log("[nr] trace %d: OptiScaler's evaluate returned %d", tr, int(r));
     if (handed != f.color) { if (f.color_as_resource) p->Set(f.color_key, f.color); else p->Set(f.color_key, static_cast<void*>(f.color)); }
     if (moved) {
@@ -4832,6 +4832,14 @@ NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const 
     run_after(cmd, device, t2, *chain, plan, f, st, wf, nr_on);
     if (tr) log("[nr] trace %d: the layers after the upscaler recorded; back to the game", tr);
     return r;
+}
+
+NVSDK_NGX_Result NR_NGX_MSABI hk_evaluate(ID3D12GraphicsCommandList* cmd, const NVSDK_NGX_Handle* h,
+                                          NVSDK_NGX_Parameter* p, void* callback) {
+    HMODULE caller = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(__builtin_return_address(0)), &caller);
+    return evaluate_with(real_evaluate, caller, cmd, h, p, callback);
 }
 
 // ---- the game's Vulkan devices: the int4 network's extensions, and what a Vulkan game's NR needs to know -----------
@@ -8422,6 +8430,17 @@ void vk_capture_guides(VkCommandBuffer cmd, const VkFrame& f, const nr::asi::Wil
 // ---- the front hook: in front of OptiScaler's vkQueuePresentKHR detour -------------------------------------------
 std::atomic<int> g_front{0};   // 0 not decided, 1 in front of OptiScaler's detour, 2 none: the lowest hook serves
 }  // namespace
+
+// ---- windows/src/ours: the bridge into the D3D12 evaluate above (ours/nr_ours_bridge.hpp) ---------------------------
+namespace nr::ours {
+NVSDK_NGX_Result evaluate_upscaler(UpscalerFn upscaler, HMODULE caller, ID3D12GraphicsCommandList* cmd,
+                                   const NVSDK_NGX_Handle* handle, NVSDK_NGX_Parameter* params, const UpscalerInputs& in) {
+    // the upscaler's inputs are readable at the call (FSR 2: COMPUTE_READ): the expected states follow (expected_states)
+    if (in.colour_readable) g_game_colour_readable = true;
+    if (in.motion_readable) g_game_motion_readable = true;
+    return evaluate_with(upscaler, caller, cmd, handle, params, nullptr);
+}
+}  // namespace nr::ours
 extern "C" {
 void* nr_vk_front_original = nullptr;   // OptiScaler's detour, past ours (MinHook's trampoline)
 void* nr_vk_front_present(VkQueue queue, const VkPresentInfoKHR* info, void* caller);
@@ -10160,6 +10179,7 @@ extern "C" __declspec(dllexport) void InitializeASI() {
     hook_present_beat();
     hook_game_dxgi();
     hook_fg_libraries();
+    nr::ours::install_modules();   // windows/src/ours (FSR 2 route)
     nr::asi::hudcap::d3d12_module(GetModuleHandleW(L"d3d12.dll"));
     log("[nr] %s (Unreal Engine by the executable: %s)",
         g_standalone ? (g_vk_standalone ? "NR runs standalone on Vulkan / DXGI Present (no OptiScaler/upscaler host)"

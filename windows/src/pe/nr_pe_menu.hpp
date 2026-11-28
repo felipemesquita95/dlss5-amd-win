@@ -36,6 +36,8 @@ void install();
 void set_extra_diagnostics(void (*draw)());
 // And to its Network page, under the network options (the D3D12 passthrough's switch).
 void set_extra_network(void (*draw)());
+// And to the OSD (NR Control's lines with the menu closed), under its own lines: windows/src/ours (FPS, placement).
+void set_extra_osd(void (*draw)());
 // Learns which queue a D3D12 swap chain presents on (DXVK's DXGI gives its device only): hooks ExecuteCommandLists of
 // the queue class of `device` (the game's). Once per process; not from DllMain.
 void watch_queues(ID3D12Device* device);
