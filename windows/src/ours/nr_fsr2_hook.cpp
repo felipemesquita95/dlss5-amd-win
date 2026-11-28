@@ -81,7 +81,10 @@ PFN_Dispatch real_dispatch = nullptr;
 PFN_Destroy real_destroy = nullptr;
 
 // ---- the contexts the game made -----------------------------------------------------------------------------------
-struct Context { uint32_t id = 0; bool flags_known = false; uint32_t flags = 0; uint32_t display_w = 0, display_h = 0; };
+struct Context {
+    uint32_t id = 0; bool flags_known = false; uint32_t flags = 0; uint32_t display_w = 0, display_h = 0;
+    uint32_t max_render_w = 0, max_render_h = 0;
+};
 std::mutex g_lock;
 std::unordered_map<void*, Context> g_contexts;
 uint32_t g_next_id = 0x46535200;   // "FSR\0": ids of their own, apart from OptiScaler's feature handles
@@ -167,6 +170,43 @@ const NVSDK_NGX_ParameterVtbl kBlockVtbl = {set_ptr, set_d12,    set_d11,   set_
                                             get_uint, get_double, get_float, get_ull, reset_block};
 Block::Block() { vtbl = &kBlockVtbl; }
 
+// ---- the upscaling itself: AMD's current upscaler when [Ours] Upscaler asks for it (nr_upscaler_swap.cpp), else FSR 2
+int32_t run_upscaler(void* context, const FfxDispatchHead* d) {
+    if (d && d->commandList && d->color.resource && d->output.resource) {
+        Context ctx;
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            auto it = g_contexts.find(context);
+            if (it != g_contexts.end()) ctx = it->second;
+        }
+        nr::ours::UpscaleContext uc;
+        uc.game = context;
+        uc.fsr2_flags = ctx.flags_known ? ctx.flags : 0;
+        uc.max_render_w = ctx.max_render_w;
+        uc.max_render_h = ctx.max_render_h;
+        nr::ours::UpscaleCall c;
+        c.cmd = static_cast<ID3D12GraphicsCommandList*>(d->commandList);
+        c.colour = static_cast<ID3D12Resource*>(d->color.resource);             c.colour_state = d->color.state;
+        c.depth = static_cast<ID3D12Resource*>(d->depth.resource);              c.depth_state = d->depth.state;
+        c.motion = static_cast<ID3D12Resource*>(d->motionVectors.resource);     c.motion_state = d->motionVectors.state;
+        c.exposure = static_cast<ID3D12Resource*>(d->exposure.resource);        c.exposure_state = d->exposure.state;
+        c.reactive = static_cast<ID3D12Resource*>(d->reactive.resource);        c.reactive_state = d->reactive.state;
+        c.transparency = static_cast<ID3D12Resource*>(d->transparencyAndComposition.resource);
+        c.transparency_state = d->transparencyAndComposition.state;
+        c.output = static_cast<ID3D12Resource*>(d->output.resource);            c.output_state = d->output.state;
+        c.jitter_x = d->jitterX; c.jitter_y = d->jitterY;
+        c.mv_x = d->mvScaleX; c.mv_y = d->mvScaleY;
+        c.render_w = d->renderW; c.render_h = d->renderH;
+        c.out_w = ctx.display_w ? ctx.display_w : d->output.description.width;
+        c.out_h = ctx.display_h ? ctx.display_h : d->output.description.height;
+        c.sharpen = d->enableSharpening; c.sharpness = d->sharpness;
+        c.frame_ms = d->frameTimeDelta; c.pre_exposure = d->preExposure; c.reset = d->reset;
+        c.cam_near = d->cameraNear; c.cam_far = d->cameraFar; c.cam_fov = d->cameraFovAngleVertical;
+        if (nr::ours::swap_upscale(uc, c)) return kFfxOk;
+    }
+    return real_dispatch(context, d);
+}
+
 // ---- the dispatch -------------------------------------------------------------------------------------------------
 // The plugin calls `upscale` (the upscaler after NR) with the block; the dispatch it runs is this thread's one.
 struct Call { void* context = nullptr; FfxDispatchHead* desc = nullptr; int32_t result = kFfxOk; bool ran = false; };
@@ -181,7 +221,7 @@ NVSDK_NGX_Result NR_NGX_MSABI upscale(ID3D12GraphicsCommandList*, const NVSDK_NG
     p->Get("Color", &colour);
     void* const game_colour = c->desc->color.resource;
     if (colour) c->desc->color.resource = colour;   // NR's answer, in the colour's state (the plugin hands it back so)
-    c->result = real_dispatch(c->context, c->desc);
+    c->result = run_upscaler(c->context, c->desc);
     c->desc->color.resource = game_colour;
     return c->result == kFfxOk ? NVSDK_NGX_Result_Success : NVSDK_NGX_Result_Fail;
 }
@@ -192,7 +232,8 @@ bool usable(const FfxDispatchHead* d) {
 }
 
 int32_t hk_dispatch(void* context, const FfxDispatchHead* desc) {
-    if (!g_enabled.load(std::memory_order_relaxed) || t_depth || !usable(desc)) return real_dispatch(context, desc);
+    if (t_depth) return real_dispatch(context, desc);
+    if (!g_enabled.load(std::memory_order_relaxed) || !usable(desc)) return run_upscaler(context, desc);
     struct Depth { Depth() { ++t_depth; } ~Depth() { --t_depth; } } depth;
     const Context ctx = context_of(context);
     FfxDispatchHead* d = const_cast<FfxDispatchHead*>(desc);   // the game's own description: only `color` is swapped
@@ -241,7 +282,7 @@ int32_t hk_dispatch(void* context, const FfxDispatchHead* desc) {
     t_call = &call;
     nr::ours::evaluate_upscaler(&upscale, caller, static_cast<ID3D12GraphicsCommandList*>(d->commandList), &handle, &b, in);
     t_call = nullptr;
-    if (!call.ran) return real_dispatch(context, desc);   // the plugin declined the call before its upscaler: FSR 2 alone
+    if (!call.ran) return run_upscaler(context, desc);   // the plugin declined the call before its upscaler: no NR
     return call.result;
 }
 
@@ -255,6 +296,8 @@ int32_t hk_create(void* context, const FfxContextHead* desc) {
         c.flags = desc->flags;
         c.display_w = desc->displayW;
         c.display_h = desc->displayH;
+        c.max_render_w = desc->maxRenderW;
+        c.max_render_h = desc->maxRenderH;
         log("[ours] FSR 2 context %u created: flags 0x%x (HDR %d, display-res mv %d, jittered mv %d, depth inverted %d, "
             "auto exposure %d), max render %ux%u, display %ux%u", c.id, desc->flags, !!(desc->flags & kFfxHdr),
             !!(desc->flags & kFfxDisplayResMv), !!(desc->flags & kFfxMvJittered), !!(desc->flags & kFfxDepthInverted),
@@ -268,6 +311,7 @@ int32_t hk_destroy(void* context) {
         std::lock_guard<std::mutex> lock(g_lock);
         g_contexts.erase(context);
     }
+    nr::ours::swap_forget(context);
     return real_destroy(context);
 }
 

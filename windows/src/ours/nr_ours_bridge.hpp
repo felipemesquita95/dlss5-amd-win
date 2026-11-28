@@ -9,6 +9,8 @@
 
 #include "nr_ngx_abi.hpp"
 
+#include <cstdint>
+
 #include <windows.h>
 
 namespace nr::ours {
@@ -40,6 +42,27 @@ Fsr2Status fsr2_status();
 // The FSR 2 route is serving the game now (a dispatch hooked within the last second): the standalone route then keeps
 // the layers' own placement (before / after FSR 2 / Present) instead of forcing them to Present (nr_asi_main.cpp chain).
 bool fsr2_takes_placement();
+
+// The upscaler swap (nr_upscaler_swap.cpp): the game's FSR 2 dispatch run by AMD's current upscaler (FidelityFX API:
+// FSR 3.1, or FSR 4.1 where the driver offers it) instead. Resource states are FSR 2's (FfxResourceStates).
+struct UpscaleCall {
+    ID3D12GraphicsCommandList* cmd = nullptr;
+    ID3D12Resource *colour = nullptr, *depth = nullptr, *motion = nullptr, *exposure = nullptr, *reactive = nullptr,
+                   *transparency = nullptr, *output = nullptr;
+    uint32_t colour_state = 0, depth_state = 0, motion_state = 0, exposure_state = 0, reactive_state = 0,
+             transparency_state = 0, output_state = 0;
+    float jitter_x = 0, jitter_y = 0, mv_x = 0, mv_y = 0;
+    uint32_t render_w = 0, render_h = 0, out_w = 0, out_h = 0;
+    bool sharpen = false, reset = false;
+    float sharpness = 0, frame_ms = 0, pre_exposure = 1, cam_near = 0, cam_far = 0, cam_fov = 0;
+};
+struct UpscaleContext { void* game = nullptr; uint32_t fsr2_flags = 0; uint32_t max_render_w = 0, max_render_h = 0; };
+// true: the call ran on the swapped upscaler (the caller then skips FSR 2); false: FSR 2 should run it.
+bool swap_upscale(const UpscaleContext& ctx, const UpscaleCall& call);
+// The game destroyed its FSR 2 context: ours for it goes too.
+void swap_forget(void* game_context);
+// What runs now, for the OSD ("FSR 2 (game)", "FSR 4.1.1", ...).
+const char* swap_name();
 
 // Our lines in NR Control's OSD and its key (nr_ours_osd.cpp).
 void install_osd();
