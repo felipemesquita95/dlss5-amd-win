@@ -63,6 +63,7 @@ std::atomic<bool> g_proxy_live{false};
 ffxContext g_sc_ctx = nullptr;         // the wrapping context
 ffxContext g_fg_ctx = nullptr;         // frame generation's
 uint32_t g_fg_w = 0, g_fg_h = 0, g_fg_fmt = 0;
+uint32_t g_max_w = 0, g_max_h = 0;     // the frame-generation context's max render size
 uint64_t g_frame_id = 0;
 bool g_on = false;
 bool g_dispatched = false;             // an FSR 2 dispatch since the last Present
@@ -196,6 +197,7 @@ bool ensure_context(const nr::ours::UpscaleContext& gc, const nr::ours::UpscaleC
         return false;
     }
     g_fg_w = sd.Width; g_fg_h = sd.Height; g_fg_fmt = fmt;
+    g_max_w = d.maxRenderSize.width; g_max_h = d.maxRenderSize.height;
     log("[ours] frame generation: context made (display %ux%u, max render %ux%u, flags 0x%x, back buffer format %u)",
         sd.Width, sd.Height, d.maxRenderSize.width, d.maxRenderSize.height, d.flags, sd.Format);
     return true;
@@ -281,10 +283,36 @@ void fg_frame(const UpscaleContext& gc, const UpscaleCall& c) {
     std::lock_guard<std::mutex> lock(g_lock);
     if (!g_proxy || g_failed || !c.cmd || !c.depth || !c.motion) return;
     if (!ensure_context(gc, c)) return;
+    // What the prepare pass reads, checked before AMD's runtime makes its views of it: a depth or motion-vector image
+    // that is smaller than the render size, of a format the API has no name for, or not a 2D texture, makes this frame
+    // one without generation (the runtime's view of it failed inside D3D12 and the game crashed) - logged when it changes
+    const D3D12_RESOURCE_DESC dd = c.depth->GetDesc(), md = c.motion->GetDesc();
+    const bool depth_ok = dd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && dd.SampleDesc.Count == 1 &&
+                          dd.Width >= c.render_w && dd.Height >= c.render_h &&
+                          ffxApiGetSurfaceFormatDX12(dd.Format) != FFX_API_SURFACE_FORMAT_UNKNOWN;
+    const bool motion_ok = md.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && md.SampleDesc.Count == 1 &&
+                           md.Width >= c.render_w && md.Height >= c.render_h &&
+                           ffxApiGetSurfaceFormatDX12(md.Format) != FFX_API_SURFACE_FORMAT_UNKNOWN;
+    const bool size_ok = c.render_w && c.render_h && c.render_w <= g_max_w && c.render_h <= g_max_h;
+    {
+        static ID3D12Resource *last_depth = nullptr, *last_motion = nullptr;
+        static uint32_t last_rw = 0, last_rh = 0;
+        static int told = 0;
+        if ((c.depth != last_depth || c.motion != last_motion || c.render_w != last_rw || c.render_h != last_rh) && told < 40) {
+            ++told;
+            log("[ours] frame generation: inputs now: render %ux%u (max %ux%u), depth %p %llux%u format %u state 0x%x%s, "
+                "motion %p %llux%u format %u state 0x%x%s, list %p", c.render_w, c.render_h, g_max_w, g_max_h,
+                static_cast<void*>(c.depth), (unsigned long long)dd.Width, dd.Height, dd.Format, c.depth_state,
+                depth_ok ? "" : " (NOT usable)", static_cast<void*>(c.motion), (unsigned long long)md.Width, md.Height,
+                md.Format, c.motion_state, motion_ok ? "" : " (NOT usable)", static_cast<void*>(c.cmd));
+        }
+        last_depth = c.depth; last_motion = c.motion; last_rw = c.render_w; last_rh = c.render_h;
+    }
     ++g_frame_id;
     g_dispatched = true;
-    configure(g_on);
-    if (!g_on) return;
+    const bool usable = depth_ok && motion_ok && size_ok;
+    configure(g_on && usable);
+    if (!g_on || !usable) return;
     ffxDispatchDescFrameGenerationPrepareV2 p{};
     p.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;
     p.frameID = g_frame_id;
