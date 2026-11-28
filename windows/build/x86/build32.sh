@@ -35,7 +35,7 @@ INC_ADDON=(-I"$SRC/artifacts/ref/DLSS5-Feeder/external/imgui" -I"$MINHOOK/includ
 stamp=$(bash windows/build/version.sh)
 DEF=(-std=c++17 -O2 -DNDEBUG -DNR_BUILD_STAMP="\"$stamp\"" -DNR_RESHADE_ROUTE=1 -DNR_INT4=1)
 
-mkdir -p "$OUT/shim"; printf '#include <windows.h>\n' > "$OUT/shim/Windows.h"   # reshade.hpp asks for Windows.h
+mkdir -p "$OUT/shim"; printf '#include_next <windows.h>\n' > "$OUT/shim/Windows.h"   # reshade.hpp asks for Windows.h
 
 cd "$OUT"
 objs=()
