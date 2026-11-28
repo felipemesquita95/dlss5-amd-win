@@ -55,6 +55,8 @@ nr_par_run "$cxx" "${common[@]}" -I"$minhook/include" -c windows/src/pe/nr_asi_m
 # windows/src/ours: our modules (the FSR 2 route)
 nr_par_run "$cxx" "${common[@]}" -I"$minhook/include" -c windows/src/ours/nr_fsr2_hook.cpp -o "$out/ours_fsr2_hook.o"
 nr_par_run "$cxx" "${common[@]}" -I"$imgui" -Iwindows/src/ui -c windows/src/ours/nr_ours_osd.cpp -o "$out/ours_osd.o"
+nr_par_run "$cxx" "${common[@]}" -c windows/src/ours/nr_ours_profile.cpp -o "$out/ours_profile.o"
+nr_par_run "$cxx" "${common[@]}" -I"$imgui" -Iwindows/src/ui -c windows/src/ours/nr_ours_sweep.cpp -o "$out/ours_sweep.o"
 nr_par_run "$cxx" "${common[@]}" -c windows/src/pe/nr_d3d12_passthrough_backend.cpp -o "$out/d3d12_passthrough_backend.o"
 nr_par_run "$cxx" "${common[@]}" -c windows/src/core/nr_native_plan.cpp -o "$out/nr_native_plan.o"
 nr_par_run "$cxx" "${common[@]}" -c windows/src/core/nr_renodx.cpp -o "$out/nr_renodx.o"
@@ -104,7 +106,7 @@ nr_par_wait
 
 bash windows/build/build_wilsjo2.sh "$out/shaders/wilsjo2" > /dev/null
 
-objs=("$out/asi_main.o" "$out/ours_fsr2_hook.o" "$out/ours_osd.o" "$out/d3d12_direct_state.o" "$out/d3d12_passthrough.o" "$out/d3d12_passthrough_backend.o"
+objs=("$out/asi_main.o" "$out/ours_fsr2_hook.o" "$out/ours_osd.o" "$out/ours_profile.o" "$out/ours_sweep.o" "$out/d3d12_direct_state.o" "$out/d3d12_passthrough.o" "$out/d3d12_passthrough_backend.o"
       "$out/d3d12_passthrough_net.o" "$out/d3d11_d3d12_bridge.o"
       "$out/renodx_d3d12.o" "$out/d3d12_passthrough_panel.o" "$out/asi_wilsjo2.o" "$out/asi_wilsjo2_vk.o"
       "$out/nr_wilsjo2.o" "$out/asi_hudcap.o" "$out/menu.o"

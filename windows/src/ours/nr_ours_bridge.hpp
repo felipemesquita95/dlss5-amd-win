@@ -43,5 +43,11 @@ bool fsr2_takes_placement();
 
 // Our lines in NR Control's OSD and its key (nr_ours_osd.cpp).
 void install_osd();
+// The OSD's frame rate and frame time, measured where it is drawn (0 while it is hidden).
+void osd_rate(float* fps, float* ms);
+
+// The automatic round of settings (nr_ours_sweep.cpp): its key, and its lines in the OSD.
+void install_sweep();
+void draw_sweep();
 
 }  // namespace nr::ours

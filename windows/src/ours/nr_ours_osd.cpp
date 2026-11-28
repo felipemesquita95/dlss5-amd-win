@@ -131,11 +131,17 @@ void draw_lines() {
     else if (st.hooked) ImGui::TextUnformatted("FSR 2: hooked, no frame yet");
     else ImGui::TextUnformatted("FSR 2: not hooked");
     ImGui::TextDisabled("%s hides this", g_key.name);
+    nr::ours::draw_sweep();
 }
 
 }  // namespace
 
 namespace nr::ours {
+
+void osd_rate(float* fps, float* ms) {
+    *fps = g_rate.fps;
+    *ms = g_rate.ms;
+}
 
 void install_osd() {
     g_key = key_from_ini();

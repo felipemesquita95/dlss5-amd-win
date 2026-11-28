@@ -1,3 +1,4 @@
+#include "ours/nr_ours_profile.hpp"   // windows/src/ours: per-dispatch GPU time ([Ours] Profile)
 #include "nr_path_u8.hpp"
 // The real network of the D3D12 passthrough (nr_d3d12_passthrough_net.hpp). Same steps, same order, same names as
 // nr::Runtime runs its network (windows/src/core/nr_runtime.cpp): build, retarget, controls / patch_push, record. What
@@ -1286,6 +1287,7 @@ public:
 
         // record: the noise table's jobs (when made now), then every dispatch in plan order, a barrier after each.
         cmd->SetComputeRootSignature(rs_);
+        const bool ours_prof = nr::ours::profile::begin(cmd, b->tables - lo, b->w, b->h);   // windows/src/ours
         for (uint32_t i = lo; i < b->tables; ++i) {
             const Built::Kern& k = *kern[i];
             const uint8_t* t = ring + uint64_t(i) * kTableBytes;
@@ -1295,9 +1297,22 @@ public:
             cmd->SetPipelineState(k.pso);
             cmd->SetComputeRoot32BitConstants(0, 1, &tag, 0);
             cmd->SetComputeRootUnorderedAccessView(1, table_va + uint64_t(i) * kTableBytes);
+            if (ours_prof) nr::ours::profile::stamp(cmd, i - lo);
             cmd->Dispatch(grid[0], grid[1], grid[2]);
             const bool nobar = i >= base && (i - base) < b->plan.disp.size() && b->plan.disp[i - base].no_barrier_after;
             if (!nobar || i + 1u == b->tables) uav_barrier(cmd);
+        }
+        if (ours_prof) {   // windows/src/ours: the last stamp and each dispatch's kernel name
+            nr::ours::profile::stamp(cmd, b->tables - lo);
+            std::vector<std::string> names(b->tables - lo);
+            for (uint32_t i = lo; i < b->tables; ++i) {
+                std::string& n = names[i - lo];
+                for (const auto& kv : b->kern) if (&kv.second == kern[i]) { n = kv.first; break; }
+                if (n.empty()) n = kern[i] == &b->t_pre ? "temporal_pre" : kern[i] == &b->t_post || kern[i] == &b->t_post16
+                                   ? "temporal_post" : kern[i] == &b->t_grade || kern[i] == &b->t_grade16 ? "style_grade"
+                                   : i < base ? "noise" : "?";
+            }
+            nr::ours::profile::end(cmd, std::move(names));
         }
         if (first) {
             b->retargeted = true;

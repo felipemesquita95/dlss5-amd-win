@@ -325,6 +325,7 @@ bool fsr2_takes_placement() {
 
 void install_modules() {
     install_osd();
+    install_sweep();
     if (ini_int("Ours", "Fsr2Hook", 1) == 0) {
         g_enabled = false;
         log("[ours] FSR 2 route off ([Ours] Fsr2Hook = 0)");
