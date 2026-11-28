@@ -14,6 +14,10 @@
 #include <windows.h>
 
 struct IDXGISwapChain;
+struct IDXGIFactory;
+struct DXGI_SWAP_CHAIN_DESC;
+struct DXGI_SWAP_CHAIN_DESC1;
+struct DXGI_SWAP_CHAIN_FULLSCREEN_DESC;
 struct IDXGISwapChain4;
 struct ID3D12CommandQueue;
 
@@ -72,10 +76,11 @@ const char* swap_name();
 // in dlssnr-amd\ffx\, through the FidelityFX loader) on the game's swap chain, fed from the game's FSR 2 dispatch.
 // [Ours] FrameGen = 1: the game's swap chain is wrapped when it is made (0: never touched); FrameGenKey switches it.
 bool fg_wanted();
-// Wraps the game's new swap chain (its only reference, handed over); the proxy the game gets instead, or nullptr when
-// it could not. `released`: the game's swap chain was released on the way (a failed wrap: the caller makes it again).
-// `context`: the wrapping context.
-IDXGISwapChain4* fg_wrap(ID3D12CommandQueue* queue, IDXGISwapChain* game_swapchain, void** context, bool* released);
+// Makes the game's swap chain as AMD's frame-generation swap chain (CreateSwapChain: `desc`; CreateSwapChainForHwnd:
+// `hwnd`, `desc1`, `fullscreen`): the proxy the game gets, or nullptr (then the game's own call runs). `context`: the
+// swap chain's FidelityFX context.
+IDXGISwapChain4* fg_create(ID3D12CommandQueue* queue, IDXGIFactory* factory, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc1,
+                           const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, const DXGI_SWAP_CHAIN_DESC* desc, void** context);
 // At the game's FSR 2 dispatch (after the upscaler was recorded on the same command list).
 void fg_frame(const UpscaleContext& ctx, const UpscaleCall& call);
 // At the game's Present (before it reaches the proxy): the key, and frames without an FSR 2 dispatch.

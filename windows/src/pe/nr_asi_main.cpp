@@ -3370,9 +3370,10 @@ bool d11_present_due();
 std::atomic<ULONGLONG> g_d11_top_ms{0};   // the game's own D3D11 swap chain served the layers then
 thread_local int t_creating = 0;
 thread_local bool t_fg_wrapping = false;   // our frame generation wrapping the game's swap chain (its inner ones made now)
-// Our frame generation (ours/nr_framegen.cpp): the game's new swap chain under AMD's proxy. 1 wrapped (*proxy, followed
-// as frame generation's), 0 left alone, -1 released by a wrap that failed (the caller makes it again).
-int ours_fg_wrap(IUnknown* device, IDXGISwapChain* sc, IDXGISwapChain4** proxy);
+// Our frame generation (ours/nr_framegen.cpp): the game's swap chain made as AMD's frame-generation swap chain instead
+// (followed as frame generation's); nullptr: not ours to make (the game's call then runs as it is).
+IDXGISwapChain4* ours_fg_create(IUnknown* device, IDXGIFactory* factory, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc1,
+                                const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, const DXGI_SWAP_CHAIN_DESC* desc);
 
 enum DetourKind { kDetourPresent, kDetourPresent1, kDetourCreate, kDetourCreateHwnd, kDetourCreateCore, kDetourCreateComp,
                   kDetourKinds };
@@ -3647,15 +3648,15 @@ struct ScDetours {
     static HRESULT STDMETHODCALLTYPE create(IDXGIFactory* f, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
                                             IDXGISwapChain** out) {
         using Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+        if (out && desc && !t_creating && !t_fg_wrapping)
+            if (IDXGISwapChain4* proxy = ours_fg_create(device, f, nullptr, nullptr, nullptr, desc)) {
+                *out = proxy;
+                note_queue(device, *out);
+                return S_OK;
+            }
         ++t_creating;
-        HRESULT hr = original<Fn>(kDetourCreate)(f, device, desc, out);
+        const HRESULT hr = original<Fn>(kDetourCreate)(f, device, desc, out);
         --t_creating;
-        if (SUCCEEDED(hr) && out && *out && !t_creating && !t_fg_wrapping) {
-            IDXGISwapChain4* proxy = nullptr;
-            const int w = ours_fg_wrap(device, *out, &proxy);
-            if (w == 1) { *out = proxy; note_queue(device, *out); return hr; }
-            if (w < 0) { *out = nullptr; ++t_creating; hr = original<Fn>(kDetourCreate)(f, device, desc, out); --t_creating; }
-        }
         if (SUCCEEDED(hr) && out) note_queue(device, *out);
         if (SUCCEEDED(hr) && out && !t_creating) { note_created(*out); adopt_swapchain(device, *out); }
         return hr;
@@ -3665,18 +3666,15 @@ struct ScDetours {
                                                  IDXGIOutput* output, IDXGISwapChain1** out) {
         using Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
                                                const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
-        ++t_creating;
-        HRESULT hr = original<Fn>(kDetourCreateHwnd)(f, device, hwnd, desc, fs, output, out);
-        --t_creating;
-        if (SUCCEEDED(hr) && out && *out && !t_creating && !t_fg_wrapping) {
-            IDXGISwapChain4* proxy = nullptr;
-            const int w = ours_fg_wrap(device, *out, &proxy);
-            if (w == 1) { *out = proxy; note_queue(device, *out); return hr; }
-            if (w < 0) {
-                *out = nullptr;
-                ++t_creating; hr = original<Fn>(kDetourCreateHwnd)(f, device, hwnd, desc, fs, output, out); --t_creating;
+        if (out && desc && !output && !t_creating && !t_fg_wrapping)
+            if (IDXGISwapChain4* proxy = ours_fg_create(device, f, hwnd, desc, fs, nullptr)) {
+                *out = proxy;
+                note_queue(device, *out);
+                return S_OK;
             }
-        }
+        ++t_creating;
+        const HRESULT hr = original<Fn>(kDetourCreateHwnd)(f, device, hwnd, desc, fs, output, out);
+        --t_creating;
         if (SUCCEEDED(hr) && out) note_queue(device, *out);
         if (SUCCEEDED(hr) && out && !t_creating) { note_created(*out); adopt_swapchain(device, *out); }
         return hr;
@@ -4189,29 +4187,28 @@ uint32_t hk_ffx_destroy(void** context, const void* alloc) {
 // (their Presents frame generation's, also from a presenting thread inside the game's executable), the proxy the game's.
 // Only one at a time (the last made; a game has one). OptiScaler's own frame generation answering these calls (its
 // fsrfg30 input) hands out its own swap chain, already followed: left alone.
-int ours_fg_wrap(IUnknown* device, IDXGISwapChain* sc, IDXGISwapChain4** proxy) {
-    if (t_fg_wrapping || !device || !sc || !nr::ours::fg_wanted()) return 0;
+IDXGISwapChain4* ours_fg_create(IUnknown* device, IDXGIFactory* factory, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc1,
+                                const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, const DXGI_SWAP_CHAIN_DESC* desc) {
+    if (t_fg_wrapping || !device || !factory || !nr::ours::fg_wanted()) return nullptr;
     ID3D12CommandQueue* queue = nullptr;
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&queue))) || !queue) return 0;   // a D3D11 game's: not ours
-    t_fg_wrapping = true;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&queue))) || !queue) return nullptr;   // a D3D11 game's: not ours
+    t_fg_wrapping = true;   // the real swap chain AMD's makes now, through this factory, is an inner one
     void* ctx = nullptr;
-    bool released = false;
     IDXGISwapChain4* p = nullptr;
     std::vector<IDXGISwapChain*> inners;
     {
-        Fsr3Call call;   // the real swap chain the wrap makes under its proxy
-        p = nr::ours::fg_wrap(queue, sc, &ctx, &released);
+        Fsr3Call call;
+        p = nr::ours::fg_create(queue, factory, hwnd, desc1, fs, desc, &ctx);
         inners = call.inners;
     }
     t_fg_wrapping = false;
-    if (!p) { queue->Release(); return released ? -1 : 0; }
-    if (adopt_fg_proxy(ctx, p, queue, "FSR frame generation (ours)")) {
-        inners.push_back(sc);
-        fg_inners_add(inners, p);
+    if (p) {
+        log("[nr] Present layers: our frame generation's swap chain %p made (%zu inner swap chain(s) under it)",
+            static_cast<void*>(p), inners.size());
+        if (adopt_fg_proxy(ctx, p, queue, "FSR frame generation (ours)")) fg_inners_add(inners, p);
     }
     queue->Release();
-    *proxy = p;
-    return 1;
+    return p;
 }
 
 void fsr3_adopt(Fsr3Call& call, int32_t rc, IDXGISwapChain4** out, ID3D12CommandQueue* queue) {

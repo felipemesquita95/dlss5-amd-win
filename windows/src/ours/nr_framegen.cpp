@@ -2,9 +2,11 @@
 //
 // The runtime is AMD's own, unmodified and signed: amd_fidelityfx_loader_dx12.dll and
 // amd_fidelityfx_framegeneration_dx12.dll in dlssnr-amd\ffx\ (the copies OptiScaler ships), through the FidelityFX API.
-//   - the swap chain: when the game makes its swap chain, it is handed to the API's swap-chain wrap
-//     (FRAMEGENERATIONSWAPCHAIN_WRAP_DX12) and the game gets the frame-generation proxy instead (nr_asi_main.cpp, its
-//     CreateSwapChain* detours; the Present layers then follow the proxy as they do OptiScaler's);
+//   - the swap chain: the game's CreateSwapChain / CreateSwapChainForHwnd is answered by the API's frame-generation
+//     swap chain made with the same description (FRAMEGENERATIONSWAPCHAIN_NEW_DX12 / FOR_HWND_DX12, as OptiScaler
+//     does), so the game holds the proxy from the start (nr_asi_main.cpp, its CreateSwapChain* detours; the Present
+//     layers then follow the proxy as they do OptiScaler's). Wrapping the game's swap chain after it was made
+//     (WRAP_DX12: it is released and made again) crashed the game at start, with another hook in the process;
 //   - every frame, at the game's FSR 2 dispatch (nr_fsr2_hook.cpp run_upscaler): the frame-generation context is
 //     configured (on / off, the proxy, the dispatch callback) and, when on, its prepare pass is recorded on the game's
 //     command list with FSR 2's depth, motion vectors, jitter and camera;
@@ -212,26 +214,44 @@ namespace nr::ours {
 
 bool fg_wanted() { return ini_int("FrameGen", 0) == 1; }
 
-IDXGISwapChain4* fg_wrap(ID3D12CommandQueue* queue, IDXGISwapChain* game_swapchain, void** context, bool* released) {
+IDXGISwapChain4* fg_create(ID3D12CommandQueue* queue, IDXGIFactory* factory, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc1,
+                           const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, const DXGI_SWAP_CHAIN_DESC* desc, void** context) {
     std::lock_guard<std::mutex> lock(g_lock);
-    if (released) *released = false;
-    if (!queue || !game_swapchain || !load_api()) return nullptr;
+    if (!queue || !factory || (!desc && !desc1) || !load_api()) return nullptr;
     IDXGISwapChain4* sc4 = nullptr;
-    if (FAILED(game_swapchain->QueryInterface(IID_PPV_ARGS(&sc4))) || !sc4) {
-        log("[ours] frame generation: the game's swap chain is not an IDXGISwapChain4: off");
-        return nullptr;
-    }
-    // the wrap takes the game's one reference (it releases it and makes the real swap chain again under its proxy)
-    game_swapchain->Release();
-    if (released) *released = true;
-    ffxCreateContextDescFrameGenerationSwapChainWrapDX12 w{};
-    w.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WRAP_DX12;
-    w.swapchain = &sc4;
-    w.gameQueue = queue;
     ffxContext ctx = nullptr;
-    const ffxReturnCode_t r = g_api.create(&ctx, &w.header, nullptr);
+    ffxReturnCode_t r;
+    if (desc) {   // IDXGIFactory::CreateSwapChain
+        DXGI_SWAP_CHAIN_DESC d = *desc;
+        log("[ours] frame generation: making the game's swap chain (CreateSwapChain %ux%u, format %u, %u buffers, %s, flags "
+            "0x%x) as AMD's frame-generation swap chain...", d.BufferDesc.Width, d.BufferDesc.Height, d.BufferDesc.Format,
+            d.BufferCount, d.Windowed ? "windowed" : "fullscreen", d.Flags);
+        ffxCreateContextDescFrameGenerationSwapChainNewDX12 n{};
+        n.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_NEW_DX12;
+        n.swapchain = &sc4;
+        n.desc = &d;
+        n.dxgiFactory = factory;
+        n.gameQueue = queue;
+        r = g_api.create(&ctx, &n.header, nullptr);
+    } else {      // IDXGIFactory2::CreateSwapChainForHwnd
+        DXGI_SWAP_CHAIN_DESC1 d = *desc1;
+        DXGI_SWAP_CHAIN_FULLSCREEN_DESC fs{};
+        if (fullscreen) fs = *fullscreen;
+        log("[ours] frame generation: making the game's swap chain (CreateSwapChainForHwnd %ux%u, format %u, %u buffers, %s, "
+            "flags 0x%x) as AMD's frame-generation swap chain...", d.Width, d.Height, d.Format, d.BufferCount,
+            !fullscreen || fs.Windowed ? "windowed" : "fullscreen", d.Flags);
+        ffxCreateContextDescFrameGenerationSwapChainForHwndDX12 n{};
+        n.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_FOR_HWND_DX12;
+        n.swapchain = &sc4;
+        n.hwnd = hwnd;
+        n.desc = &d;
+        n.fullscreenDesc = fullscreen ? &fs : nullptr;
+        n.dxgiFactory = factory;
+        n.gameQueue = queue;
+        r = g_api.create(&ctx, &n.header, nullptr);
+    }
     if (r != FFX_API_RETURN_OK || !ctx || !sc4) {
-        log("[ours] frame generation: wrapping the game's swap chain failed (code %u)", r);
+        log("[ours] frame generation: AMD's swap chain could not be made (code %u): the game's own is made instead", r);
         return nullptr;
     }
     if (g_fg_ctx) { g_retired.push_back({g_fg_ctx, 8}); g_fg_ctx = nullptr; }
@@ -245,8 +265,8 @@ IDXGISwapChain4* fg_wrap(ID3D12CommandQueue* queue, IDXGISwapChain* game_swapcha
     if (context) *context = ctx;
     char key[64] = {};
     GetPrivateProfileStringA("Ours", "FrameGenKey", "Insert", key, sizeof key, ini_path().c_str());
-    log("[ours] frame generation: the game's swap chain is under AMD's frame-generation proxy %p (generation %s; %s "
-        "switches it)", static_cast<void*>(sc4), g_on ? "on" : "off", key);
+    log("[ours] frame generation: the game presents to AMD's frame-generation swap chain %p (generation %s; %s switches "
+        "it)", static_cast<void*>(sc4), g_on ? "on" : "off", key);
     return sc4;
 }
 
