@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build do pacote Windows no proprio Windows, via MSYS2 (sem Linux/WSL).
-# Uso (de qualquer terminal):  S:\msys64\usr\bin\bash.exe -lc "bash /s/mods/src/DLSSNR-AMD/build_win.sh"
+# Uso (de qualquer terminal):  <MSYS2>\usr\bin\bash.exe -lc "bash <repositorio>/build_win.sh"
 #
 # O que este script resolve em relacao ao build original (feito para Ubuntu):
 #   - idioma: o linker em portugues quebrava o vulkan_lazy.sh, que procura mensagens em ingles -> LC_ALL=C

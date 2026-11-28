@@ -1,5 +1,11 @@
 # DLSSNR-AMD
 
+> **This is an unofficial, noncommercial Windows fork** of
+> [TheAutomatic/DLSSNR-AMD](https://github.com/TheAutomatic/DLSSNR-AMD). What it adds (native Windows build,
+> FSR 2 route, FSR 4.1 upscaler swap, AMD frame generation, RX 7000 / Red Dead Redemption 2 work) is described in
+> [windows/src/ours/README.md](windows/src/ours/README.md). The rest of this README is upstream's. Story Mode only:
+> never use it in Red Dead Online.
+
 Runs the neural rendering (NR) model of NVIDIA DLSS 5 in games on AMD Radeon RX 9000 (RDNA4)
 graphics cards. Windows also offers experimental support for the RDNA3 cards listed below.
 
