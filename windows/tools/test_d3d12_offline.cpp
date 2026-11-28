@@ -248,6 +248,9 @@ int main(int argc, char** argv) {
     int frames_arg = -1;
     int passes_arg = 1;
     int preset_arg = 0;
+    int fast_method_arg = -1;      // --fast-method M: NRPassesMode=fast with NRFastMethod M (1 Extrapolation, 2 Feedback, 3 Hybrid)
+    float fast_passes_arg = 3.0f;  // --fast-passes F: NRFast<Method>Passes
+    float scale_arg = 1.0f;        // --scale S: NRResolutionScale
     bool vulkan_bridge = false;
     bool hdr_mode = false;
     bool plain_mode = false;
@@ -265,6 +268,9 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames_arg = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--passes") == 0 && i + 1 < argc) passes_arg = (std::max)(1, std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--preset") == 0 && i + 1 < argc) preset_arg = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--fast-method") == 0 && i + 1 < argc) fast_method_arg = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--fast-passes") == 0 && i + 1 < argc) fast_passes_arg = float(std::atof(argv[++i]));
+        else if (std::strcmp(argv[i], "--scale") == 0 && i + 1 < argc) scale_arg = float(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--adapter") == 0 && i + 1 < argc) adapter_arg = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc) model_arg = argv[++i];
         else if (std::strcmp(argv[i], "--layers") == 0 && i + 1 < argc) layers_arg = argv[++i];
@@ -553,6 +559,14 @@ int main(int argc, char** argv) {
         rs.fast_interleaved_passes = uint32_t(std::clamp(passes_arg, 2, 8));
         rs.fast_interleaved_preset = uint32_t(preset_arg);
     }
+    if (fast_method_arg >= 1 && fast_method_arg <= 3) {
+        rs.passes_mode = 1;
+        rs.fast_method = uint32_t(fast_method_arg);
+        rs.fast_passes[fast_method_arg - 1] = fast_passes_arg;
+    }
+    rs.resolution_scale = scale_arg;
+    std::printf("NR: passes_mode=%u fast_method=%u fast_passes=%.2f scale=%.2f\n", rs.passes_mode, rs.fast_method,
+                fast_method_arg >= 1 && fast_method_arg <= 3 ? fast_passes_arg : 0.f, scale_arg);
     rs.look_mode = 0;
     rs.hook_point = 2;
     rs.color_strength = 1.0f;

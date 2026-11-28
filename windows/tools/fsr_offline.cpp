@@ -188,7 +188,7 @@ int main(int argc, char** argv) {
     std::printf("Versions offered:");
     for (uint64_t i = 0; i < count; ++i) std::printf(" [%s]", names[i] ? names[i] : "?");
     std::printf("\n");
-    const int major = !std::strcmp(want, "fsr3") ? 3 : !std::strcmp(want, "fsr4") ? 4 : 0;
+    const int major = !std::strcmp(want, "fsr2") ? 2 : !std::strcmp(want, "fsr3") ? 3 : !std::strcmp(want, "fsr4") ? 4 : 0;
     int pick = -1;
     for (uint64_t i = 0; i < count && pick < 0; ++i)
         if (!major || major_of(names[i]) == major) pick = int(i);
