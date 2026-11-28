@@ -131,6 +131,7 @@ void draw_lines() {
     else if (st.hooked) ImGui::TextUnformatted("FSR 2: hooked, no frame yet");
     else ImGui::TextUnformatted("FSR 2: not hooked");
     if (st.hooked) ImGui::Text("Upscaler: %s", nr::ours::swap_name());
+    if (nr::ours::fg_wanted()) ImGui::Text("Frame gen (FSR FG): %s", nr::ours::fg_name());
     ImGui::TextDisabled("%s hides this", g_key.name);
     nr::ours::draw_sweep();
 }

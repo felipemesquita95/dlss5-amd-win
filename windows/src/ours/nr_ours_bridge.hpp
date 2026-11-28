@@ -13,6 +13,10 @@
 
 #include <windows.h>
 
+struct IDXGISwapChain;
+struct IDXGISwapChain4;
+struct ID3D12CommandQueue;
+
 namespace nr::ours {
 
 using UpscalerFn = NVSDK_NGX_Result(NR_NGX_MSABI*)(ID3D12GraphicsCommandList*, const NVSDK_NGX_Handle*,
@@ -63,6 +67,21 @@ bool swap_upscale(const UpscaleContext& ctx, const UpscaleCall& call);
 void swap_forget(void* game_context);
 // What runs now, for the OSD ("FSR 2 (game)", "FSR 4.1.1", ...).
 const char* swap_name();
+
+// Frame generation (nr_framegen.cpp): AMD's FSR frame generation (the signed amd_fidelityfx_framegeneration_dx12.dll
+// in dlssnr-amd\ffx\, through the FidelityFX loader) on the game's swap chain, fed from the game's FSR 2 dispatch.
+// [Ours] FrameGen = 1: the game's swap chain is wrapped when it is made (0: never touched); FrameGenKey switches it.
+bool fg_wanted();
+// Wraps the game's new swap chain (its only reference, handed over); the proxy the game gets instead, or nullptr when
+// it could not. `released`: the game's swap chain was released on the way (a failed wrap: the caller makes it again).
+// `context`: the wrapping context.
+IDXGISwapChain4* fg_wrap(ID3D12CommandQueue* queue, IDXGISwapChain* game_swapchain, void** context, bool* released);
+// At the game's FSR 2 dispatch (after the upscaler was recorded on the same command list).
+void fg_frame(const UpscaleContext& ctx, const UpscaleCall& call);
+// At the game's Present (before it reaches the proxy): the key, and frames without an FSR 2 dispatch.
+void fg_present();
+// For the OSD ("off", "on", "not available ...").
+const char* fg_name();
 
 // Our lines in NR Control's OSD and its key (nr_ours_osd.cpp).
 void install_osd();

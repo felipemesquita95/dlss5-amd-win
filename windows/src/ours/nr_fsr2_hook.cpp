@@ -202,7 +202,10 @@ int32_t run_upscaler(void* context, const FfxDispatchHead* d) {
         c.sharpen = d->enableSharpening; c.sharpness = d->sharpness;
         c.frame_ms = d->frameTimeDelta; c.pre_exposure = d->preExposure; c.reset = d->reset;
         c.cam_near = d->cameraNear; c.cam_far = d->cameraFar; c.cam_fov = d->cameraFovAngleVertical;
-        if (nr::ours::swap_upscale(uc, c)) return kFfxOk;
+        if (nr::ours::swap_upscale(uc, c)) { nr::ours::fg_frame(uc, c); return kFfxOk; }
+        const int32_t r = real_dispatch(context, d);
+        if (r == kFfxOk) nr::ours::fg_frame(uc, c);
+        return r;
     }
     return real_dispatch(context, d);
 }
