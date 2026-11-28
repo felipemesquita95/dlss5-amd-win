@@ -17,3 +17,8 @@ dlssnr-amd.pipelinecache
 !/linux/data/int4/**/*.bin
 !/linux/data/int4-ultra/**/*.bin
 nvngx*
+# Never commit local test output (logs contain the Windows user name)
+*.log
+*.dmp
+NR Screenshots/
+dlssnr-amd-install.txt
