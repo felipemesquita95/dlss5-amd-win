@@ -150,6 +150,34 @@ void write_dump(EXCEPTION_POINTERS* ep) {
     log("[nr]   minidump %s: %s", path, ok ? "written" : "FAILED");
 }
 
+// The stack of a context, unwound (or return addresses where there is no unwind data), one log line a frame.
+void log_stack(const CONTEXT* ctx) {
+#if defined(_M_X64) || defined(__x86_64__)
+    if (!ctx) return;
+    CONTEXT c = *ctx;
+    for (int i = 0; i < 24 && c.Rip; ++i) {
+        DWORD64 base = 0;
+        if (PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(c.Rip, &base, nullptr)) {
+            PVOID data = nullptr;
+            DWORD64 frame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fe, &c, &data, &frame, nullptr);
+        } else {
+            DWORD64 ret = 0;
+            SIZE_T got = 0;
+            if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(c.Rsp), &ret, sizeof ret, &got) ||
+                got != sizeof ret)
+                break;
+            c.Rip = ret;
+            c.Rsp += 8;
+        }
+        if (!c.Rip) break;
+        log("[nr]   from %s", where(c.Rip).c_str());
+    }
+#else
+    (void)ctx;
+#endif
+}
+
 void report_exception(const char* label, EXCEPTION_POINTERS* ep, std::atomic<int>& quota) {
     const EXCEPTION_RECORD* rec = ep ? ep->ExceptionRecord : nullptr;
     if (!rec) return;
@@ -161,31 +189,10 @@ void report_exception(const char* label, EXCEPTION_POINTERS* ep, std::atomic<int
             static_cast<unsigned long long>(rec->ExceptionInformation[1]), where(at).c_str(), GetCurrentThreadId());
     else
         log("[nr] %s 0x%08lX at %s, thread %lu", label, rec->ExceptionCode, where(at).c_str(), GetCurrentThreadId());
-#if defined(_M_X64) || defined(__x86_64__)
-    if (ep->ContextRecord) {
-        CONTEXT c = *ep->ContextRecord;
-        for (int i = 0; i < 20 && c.Rip; ++i) {
-            DWORD64 base = 0;
-            if (PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(c.Rip, &base, nullptr)) {
-                PVOID data = nullptr;
-                DWORD64 frame = 0;
-                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fe, &c, &data, &frame, nullptr);
-            } else {
-                DWORD64 ret = 0;
-                SIZE_T got = 0;
-                if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(c.Rsp), &ret, sizeof ret, &got) ||
-                    got != sizeof ret)
-                    break;
-                c.Rip = ret;
-                c.Rsp += 8;
-            }
-            if (!c.Rip) break;
-            log("[nr]   from %s", where(c.Rip).c_str());
-        }
-    }
-#endif
+    log_stack(ep->ContextRecord);
     write_dump(ep);
 }
+
 
 LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     LastErrorGuard guard;
@@ -198,9 +205,11 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
         // which no handler sees (PBZ: a game that ended with nothing logged)
         const DWORD code = rec->ExceptionCode;
         if (code != 0x406D1388 && code != 0x40010006 && code != 0x4001000A && code != 0x80000003) {
-            if (const int n = trace_exception())
+            if (const int n = trace_exception()) {
                 log("[nr] trace e%d: exception 0x%08lX (first chance) at %s, thread %lu", n, code,
                     where(reinterpret_cast<DWORD64>(rec->ExceptionAddress)).c_str(), GetCurrentThreadId());
+                if (code == 0xE06D7363 && n <= 4) log_stack(ep->ContextRecord);   // a C++ exception: where it was thrown
+            }
         }
         return EXCEPTION_CONTINUE_SEARCH;
     }

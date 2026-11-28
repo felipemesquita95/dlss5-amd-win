@@ -586,7 +586,9 @@ std::shared_ptr<const Chain> chain_now() {
     // a copy: forcing Present here must not stay in `config` once the FSR 2 route serves again (it did: after a loading
     // screen without FSR 2 for a second, "before" layers stayed at Present until the file changed, at twice the cost)
     nr::pe::ChainConfig placed = config;
-    if (g_standalone && !fsr2_now) {
+    // Not with our frame generation's swap chain: NR at its Present (on AMD's proxy back buffers) crashed the game
+    // (device removed) - with no FSR 2 (a map, a menu) NR does not run instead
+    if (g_standalone && !fsr2_now && !nr::ours::fg_active()) {
         for (nr::pe::LayerConfig& lc : placed.layers) {
             lc.placement = nr::pe::Placement::kPresent;
             if (lc.processing == nr::pe::Processing::kRenoDX) lc.renodx.values.present_guides = 2u;

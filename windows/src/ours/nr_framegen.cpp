@@ -59,6 +59,7 @@ struct Api {
 
 std::mutex g_lock;
 IDXGISwapChain4* g_proxy = nullptr;    // the proxy the game holds (not AddRef'd: the game owns it)
+std::atomic<bool> g_proxy_live{false};
 ffxContext g_sc_ctx = nullptr;         // the wrapping context
 ffxContext g_fg_ctx = nullptr;         // frame generation's
 uint32_t g_fg_w = 0, g_fg_h = 0, g_fg_fmt = 0;
@@ -261,6 +262,7 @@ IDXGISwapChain4* fg_create(ID3D12CommandQueue* queue, IDXGIFactory* factory, HWN
     nr::pe::watch_module(GetModuleHandleA("amd_fidelityfx_upscaler_dx12.dll"));
     if (g_fg_ctx) { g_retired.push_back({g_fg_ctx, 8}); g_fg_ctx = nullptr; }
     g_proxy = sc4;
+    g_proxy_live = true;
     g_sc_ctx = ctx;
     g_fg_w = g_fg_h = g_fg_fmt = 0;
     g_failed = false;
@@ -332,5 +334,7 @@ void fg_present() {
 }
 
 const char* fg_name() { return g_names[g_name_i.load()]; }
+
+bool fg_active() { return g_proxy_live.load(); }
 
 }  // namespace nr::ours

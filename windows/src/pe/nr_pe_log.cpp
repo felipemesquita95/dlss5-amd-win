@@ -417,10 +417,14 @@ std::vector<std::string> take_report(const char* why) {
     }
     static const bool capture_stacks = [] {
         char v[8] = {};
-        return GetEnvironmentVariableA("NR_WATCHDOG_STACKS", v, sizeof v) && v[0] == '1';
+        if (GetEnvironmentVariableA("NR_WATCHDOG_STACKS", v, sizeof v) && v[0] == '1') return true;
+        // or dlssnr-amd.ini [Log] WatchdogStacks = 1
+        char ini[MAX_PATH * 2];
+        std::snprintf(ini, sizeof ini, "%s\\dlssnr-amd.ini", module_folder());
+        return GetPrivateProfileIntA("Log", "WatchdogStacks", 0, ini) == 1;
     }();
     if (!capture_stacks) {
-        out.push_back("[nr] watchdog: thread stacks skipped (set NR_WATCHDOG_STACKS=1 to capture)");
+        out.push_back("[nr] watchdog: thread stacks skipped (dlssnr-amd.ini [Log] WatchdogStacks = 1, or NR_WATCHDOG_STACKS=1, captures them)");
         return out;
     }
     Modules mods;

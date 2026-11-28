@@ -87,6 +87,8 @@ void fg_frame(const UpscaleContext& ctx, const UpscaleCall& call);
 void fg_present();
 // For the OSD ("off", "on", "not available ...").
 const char* fg_name();
+// The game presents to our frame-generation swap chain: NR never moves to Present then (nr_asi_main.cpp chain_now).
+bool fg_active();
 
 // Our lines in NR Control's OSD and its key (nr_ours_osd.cpp).
 void install_osd();
