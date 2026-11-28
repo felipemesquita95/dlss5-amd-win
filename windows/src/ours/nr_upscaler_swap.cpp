@@ -120,9 +120,28 @@ bool load_api() {
     return true;
 }
 
+// A context the GPU may still be using (the frames in flight recorded its dispatches): destroyed some frames later,
+// not at once. Destroying it at once hung the GPU (TDR) on a switch back from FSR 3.1 to FSR 4.1.
+struct Retired { ffxContext ctx; int frames_left; };
+std::vector<Retired> g_retired;
+constexpr int kRetireFrames = 8;
+
+void retire(ffxContext& ctx) {
+    if (ctx) g_retired.push_back({ctx, kRetireFrames});
+    ctx = nullptr;
+}
+
+// once a game frame (each FSR 2 dispatch)
+void tick_retired() {
+    for (size_t i = 0; i < g_retired.size();) {
+        if (--g_retired[i].frames_left > 0) { ++i; continue; }
+        if (g_api.destroy) g_api.destroy(&g_retired[i].ctx, nullptr);
+        g_retired.erase(g_retired.begin() + std::ptrdiff_t(i));
+    }
+}
+
 void drop_all() {
-    for (auto& [game, o] : g_ours)
-        if (o.ctx) g_api.destroy(&o.ctx, nullptr);
+    for (auto& [game, o] : g_ours) retire(o.ctx);
     g_ours.clear();
 }
 
@@ -238,6 +257,7 @@ namespace nr::ours {
 bool swap_upscale(const UpscaleContext& gc, const UpscaleCall& c) {
     std::lock_guard<std::mutex> lock(g_lock);
     poll_setting();
+    tick_retired();
     if (g_want == Want::Fsr2 || !c.cmd || !c.colour || !c.output) return false;
     if (!load_api()) return false;
 
@@ -245,8 +265,7 @@ bool swap_upscale(const UpscaleContext& gc, const UpscaleCall& c) {
     if (o.failed) return false;
     // a bigger frame than ours was made for: a new one
     if (o.ctx && (c.render_w > o.max_w || c.render_h > o.max_h || c.out_w != o.out_w || c.out_h != o.out_h)) {
-        g_api.destroy(&o.ctx, nullptr);
-        o.ctx = nullptr;
+        retire(o.ctx);
     }
     if (!o.ctx && !create_for(gc, c, o)) {
         o.failed = true;
@@ -291,7 +310,7 @@ void swap_forget(void* game_context) {
     std::lock_guard<std::mutex> lock(g_lock);
     auto it = g_ours.find(game_context);
     if (it == g_ours.end()) return;
-    if (it->second.ctx && g_api.destroy) g_api.destroy(&it->second.ctx, nullptr);
+    retire(it->second.ctx);
     g_ours.erase(it);
 }
 
