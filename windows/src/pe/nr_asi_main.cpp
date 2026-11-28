@@ -576,8 +576,14 @@ std::shared_ptr<const Chain> chain_now() {
         return c;
     }();
     static std::shared_ptr<const Chain> current;
-    if (!file.poll(nr::u8::writable_ini_path(nr::pe::module_folder()), config) && current) return current;
-    if (g_standalone) {
+    // windows/src/ours: while the FSR 2 route serves the game, the standalone route keeps the layers' placement
+    // (rebuilt when that changes)
+    static int fsr2_placement = -1;
+    const int fsr2_now = nr::ours::fsr2_takes_placement() ? 1 : 0;
+    const bool fsr2_changed = fsr2_now != fsr2_placement;
+    fsr2_placement = fsr2_now;
+    if (!file.poll(nr::u8::writable_ini_path(nr::pe::module_folder()), config) && current && !fsr2_changed) return current;
+    if (g_standalone && !fsr2_now) {
         for (nr::pe::LayerConfig& lc : config.layers) {
             lc.placement = nr::pe::Placement::kPresent;
             if (lc.processing == nr::pe::Processing::kRenoDX) lc.renodx.values.present_guides = 2u;

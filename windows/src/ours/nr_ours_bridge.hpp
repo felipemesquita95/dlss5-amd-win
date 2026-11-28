@@ -37,6 +37,10 @@ struct Fsr2Status {
 };
 Fsr2Status fsr2_status();
 
+// The FSR 2 route is serving the game now (a dispatch hooked within the last second): the standalone route then keeps
+// the layers' own placement (before / after FSR 2 / Present) instead of forcing them to Present (nr_asi_main.cpp chain).
+bool fsr2_takes_placement();
+
 // Our lines in NR Control's OSD and its key (nr_ours_osd.cpp).
 void install_osd();
 

@@ -88,6 +88,7 @@ uint32_t g_next_id = 0x46535200;   // "FSR\0": ids of their own, apart from Opti
 std::atomic<bool> g_enabled{true};
 std::atomic<uint64_t> g_frames{0};
 std::atomic<bool> g_hooked{false};
+std::atomic<unsigned long long> g_last_dispatch_ms{0};
 std::atomic<uint32_t> g_render_w{0}, g_render_h{0}, g_out_w{0}, g_out_h{0};
 
 Context context_of(void* ctx) {
@@ -219,6 +220,7 @@ int32_t hk_dispatch(void* context, const FfxDispatchHead* desc) {
 
     const uint64_t n = g_frames.fetch_add(1) + 1;
     g_render_w = d->renderW; g_render_h = d->renderH; g_out_w = out_w; g_out_h = out_h;
+    g_last_dispatch_ms = GetTickCount64();
     if (n == 1 || n == 600) {
         log("[ours] FSR 2 dispatch #%llu (context %u): render %ux%u -> output %ux%u, mv scale %.4f %.4f, jitter %.3f %.3f, "
             "pre-exposure %.3f, flags %s0x%x, colour state 0x%x, motion state 0x%x", (unsigned long long)n, ctx.id,
@@ -314,6 +316,11 @@ Fsr2Status fsr2_status() {
     st.render_w = g_render_w.load(); st.render_h = g_render_h.load();
     st.out_w = g_out_w.load(); st.out_h = g_out_h.load();
     return st;
+}
+
+bool fsr2_takes_placement() {
+    const unsigned long long last = g_last_dispatch_ms.load();
+    return g_enabled.load() && g_hooked.load() && last && GetTickCount64() - last < 1000;
 }
 
 void install_modules() {

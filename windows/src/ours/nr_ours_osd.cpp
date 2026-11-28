@@ -120,7 +120,11 @@ void draw_lines() {
     ImGui::Separator();
     if (g_rate.fps > 0.f) ImGui::Text("FPS: %.0f   (%.1f ms)", double(g_rate.fps), double(g_rate.ms));
     else ImGui::TextUnformatted("FPS: ...");
-    ImGui::Text("NR place: %s", placement(g_settings.hook_point));
+    // what runs, not only what is chosen: without the FSR 2 route the standalone route puts every layer at Present
+    if (g_settings.hook_point != 2 && !nr::ours::fsr2_takes_placement())
+        ImGui::Text("NR place: at Present (chosen: %s; FSR 2 not active)", placement(g_settings.hook_point));
+    else
+        ImGui::Text("NR place: %s", placement(g_settings.hook_point));
     ImGui::Text("Network: %s", g_settings.model);
     const nr::ours::Fsr2Status st = nr::ours::fsr2_status();
     if (st.hooked && st.frames) ImGui::Text("FSR 2: %ux%u -> %ux%u", st.render_w, st.render_h, st.out_w, st.out_h);
