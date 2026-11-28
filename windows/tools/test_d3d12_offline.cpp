@@ -238,6 +238,7 @@ int main(int argc, char** argv) {
     const char* dump_steady = nullptr;
     const char* ref_path = nullptr;
     const char* ref_steady = nullptr;
+    const char* input_raw = nullptr;   // --input: W*H R10G10B10A2 pixels (ffmpeg -pix_fmt x2bgr10le -f rawvideo)
     double min_psnr = 30.0;
     double max_diff = 0.25;
     const char *model_arg = nullptr, *layers_arg = nullptr;
@@ -270,6 +271,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--dump") == 0 && i + 1 < argc) dump = argv[++i];
         else if (std::strcmp(argv[i], "--dump-steady") == 0 && i + 1 < argc) dump_steady = argv[++i];
         else if (std::strcmp(argv[i], "--ref") == 0 && i + 1 < argc) ref_path = argv[++i];
+        else if (std::strcmp(argv[i], "--input") == 0 && i + 1 < argc) input_raw = argv[++i];
         else if (std::strcmp(argv[i], "--ref-steady") == 0 && i + 1 < argc) ref_steady = argv[++i];
         else if (std::strcmp(argv[i], "--min-psnr") == 0 && i + 1 < argc) min_psnr = std::atof(argv[++i]);
         else if (std::strcmp(argv[i], "--max-diff") == 0 && i + 1 < argc) max_diff = std::atof(argv[++i]);
@@ -458,9 +460,26 @@ int main(int argc, char** argv) {
             std::printf("FAIL: upload->Map failed\n");
             return 1;
         }
+        std::vector<uint32_t> given;
+        if (input_raw) {
+            FILE* f = std::fopen(input_raw, "rb");
+            given.resize(size_t(W) * H);
+            if (!f || std::fread(given.data(), 4, given.size(), f) != given.size()) {
+                std::printf("FAIL: --input %s: need %ux%u R10G10B10A2 pixels\n", input_raw, W, H);
+                return 1;
+            }
+            std::fclose(f);
+            std::printf("Input picture: %s (%ux%u)\n", input_raw, W, H);
+        }
         for (uint32_t y = 0; y < H; ++y) {
             auto* row = reinterpret_cast<uint32_t*>(mapped + uint64_t(y) * fp.Footprint.RowPitch);
             for (uint32_t x = 0; x < W; ++x) {
+                if (!given.empty()) {
+                    const uint32_t px = given[size_t(y) * W + x] | (3u << 30);
+                    row[x] = px;
+                    init_pixels[size_t(y) * W + x] = px;
+                    continue;
+                }
                 uint32_t r = ((x * 1023) / W) & 1023u;
                 uint32_t g = ((y * 1023) / H) & 1023u;
                 uint32_t b = (((x ^ y) * 4) + 256) & 1023u;

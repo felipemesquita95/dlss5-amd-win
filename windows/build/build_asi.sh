@@ -123,9 +123,14 @@ count=$(bash windows/build/vulkan_lazy.sh "$out" "$cxx" -shared "${objs[@]}" "${
 # NR_TOOLS=1: test_d3d12_offline.exe and test_d3d12_direct_r33.exe (not in the package): standalone Direct ELF
 # benchmarks and automated host-state preservation checks, linked against the plugin's objects without its entry point.
 if [[ ${NR_TOOLS:-0} == 1 ]]; then
-    bash windows/tools/test_d3d12_wrappers.sh --build-only "$out"
+    bash windows/tools/test_d3d12_wrappers.sh --build-only "$out" || echo "test_d3d12_wrappers not built (MSYS2: close() is ambiguous there)" >&2
     "$cxx" "${common[@]}" -c windows/tools/test_d3d12_offline.cpp -o "$out/test_d3d12_offline.o"
-    "$cxx" -o "$out/test_d3d12_offline.exe" "$out/test_d3d12_offline.o" "${objs[@]:1}" "$out/vulkan_lazy_s.o" \
+    # without asi_main.o, nor our modules that call into it (the profile stays: the network's dispatches use it)
+    tool_objs=()
+    for obj in "${objs[@]:1}"; do
+        case "$obj" in */ours_fsr2_hook.o|*/ours_osd.o|*/ours_sweep.o|*/ours_upscaler_swap.o) ;; *) tool_objs+=("$obj");; esac
+    done
+    "$cxx" -o "$out/test_d3d12_offline.exe" "$out/test_d3d12_offline.o" "${tool_objs[@]}" "$out/vulkan_lazy_s.o" \
         "$out/vulkan_lazy_c.o" "${ldflags[@]}" -lgdi32 -luuid -lpsapi -lshlwapi -ldwmapi
     "$cxx" "${common[@]}" -DNR_TOOLS_BUILD=1 -I"$minhook/include" -c windows/src/pe/nr_d3d12_direct_state.cpp -o "$out/d3d12_direct_state_t.o"
     "$cxx" "${common[@]}" -DNR_TOOLS_BUILD=1 -c windows/src/pe/nr_d3d12_passthrough_backend.cpp -o "$out/d3d12_passthrough_backend_t.o"
