@@ -52,18 +52,56 @@ bool has_section(const char* sec) {
     return GetPrivateProfileSectionA(sec, buf, sizeof buf, ini_path().c_str()) > 0;
 }
 
-struct Combo { const char* model; int passes; bool fast; float scale; };
-std::string label(const Combo& c) {
-    char b[96];
-    std::snprintf(b, sizeof b, "%s | %d%s pass | scale %.2f", std::strstr(c.model, "EXPERIMENTAL") ? "EXPERIMENTAL" : "CC_SMALL",
-                  c.passes, c.fast ? " fast" : "", double(c.scale));
-    return b;
-}
-std::vector<Combo> combos() {
+// One combination: a name and the ini values it sets ("Layer" = the layer section in use: [Layer1], else [RenoDX]).
+struct Set { std::string sec, key, value; };
+struct Combo { std::string name; std::vector<Set> sets; };
+
+// The default round: network x passes x resolution scale (18).
+std::vector<Combo> default_combos() {
     std::vector<Combo> v;
     for (const char* m : {"CC_SMALL_FP8", "CC_SMALL_FP8_EXPERIMENTAL"})
         for (int p = 0; p < 3; ++p)
-            for (float s : {1.0f, 0.85f, 0.7f}) v.push_back({m, p == 0 ? 1 : 2, p == 2, s});
+            for (const char* sc : {"1.00", "0.85", "0.70"}) {
+                char name[96];
+                std::snprintf(name, sizeof name, "%s | %d%s pass | scale %s", std::strstr(m, "EXPERIMENTAL") ? "EXPERIMENTAL" : "CC_SMALL",
+                              p == 0 ? 1 : 2, p == 2 ? " fast" : "", sc);
+                v.push_back({name, {{"Network", "Model", m}, {"Layer", "NRPasses", p == 0 ? "1" : "2"},
+                                    {"Layer", "NRPassesMode", p == 2 ? "fast" : "legacy"}, {"Layer", "NRResolutionScale", sc}}});
+            }
+    return v;
+}
+
+// A round of one's own: [OursSweep] Count = N, C1 .. CN = "name | Section.Key=value; Section.Key=value; ..."
+// (the name is everything before the last '|').
+std::vector<Combo> ini_combos() {
+    std::vector<Combo> v;
+    const int n = std::atoi(get("OursSweep", "Count", "0").c_str());
+    for (int i = 1; i <= n && i <= 64; ++i) {
+        char k[8];
+        std::snprintf(k, sizeof k, "C%d", i);
+        char line[1024] = {};
+        GetPrivateProfileStringA("OursSweep", k, "", line, sizeof line, ini_path().c_str());
+        std::string l = line;
+        const size_t bar = l.rfind('|');
+        if (bar == std::string::npos) continue;
+        Combo c;
+        c.name = l.substr(0, bar);
+        while (!c.name.empty() && c.name.back() == ' ') c.name.pop_back();
+        std::string rest = l.substr(bar + 1);
+        size_t at = 0;
+        while (at <= rest.size()) {
+            size_t end = rest.find(';', at);
+            if (end == std::string::npos) end = rest.size();
+            std::string item = rest.substr(at, end - at);
+            at = end + 1;
+            while (!item.empty() && item.front() == ' ') item.erase(0, 1);
+            while (!item.empty() && item.back() == ' ') item.pop_back();
+            const size_t dot = item.find('.'), eq = item.find('=');
+            if (dot == std::string::npos || eq == std::string::npos || eq < dot) continue;
+            c.sets.push_back({item.substr(0, dot), item.substr(dot + 1, eq - dot - 1), item.substr(eq + 1)});
+        }
+        if (!c.sets.empty()) v.push_back(c);
+    }
     return v;
 }
 
@@ -96,12 +134,20 @@ bool wait(int ms) {
 }
 
 void round_thread() {
-    const std::vector<Combo> list = combos();
-    const char* sec = has_section("Layer1") ? "Layer1" : "RenoDX";
-    // what the round changes, kept to put back
-    const std::string old_model = get("Network", "Model", "CC_SMALL_FP8"), old_osd = get("Network", "OSD", "switch"),
-                      old_passes = get(sec, "NRPasses", "1"), old_mode = get(sec, "NRPassesMode", "legacy"),
-                      old_scale = get(sec, "NRResolutionScale", "1.00");
+    std::vector<Combo> list = ini_combos();
+    const bool own = !list.empty();
+    if (!own) list = default_combos();
+    const std::string sec = has_section("Layer1") ? "Layer1" : "RenoDX";
+    for (Combo& c : list) for (Set& st : c.sets) if (st.sec == "Layer") st.sec = sec;
+    // what the round changes, kept to put back ("": the key was not in the file - it is removed again)
+    struct Old { std::string sec, key, value; };
+    std::vector<Old> old;
+    auto keep = [&](const std::string& sc, const std::string& k) {
+        for (const Old& o : old) if (o.sec == sc && o.key == k) return;
+        old.push_back({sc, k, get(sc.c_str(), k.c_str(), "")});
+    };
+    keep("Network", "OSD");
+    for (const Combo& c : list) for (const Set& st : c.sets) keep(st.sec, st.key);
     put("Network", "OSD", "cost");   // the OSD stays up during the round
     nr::ours::profile::force(true);   // the network's time per kernel, for each combination apart
     {
@@ -109,19 +155,19 @@ void round_thread() {
         g_results.clear();
         g_total = int(list.size());
     }
-    log("[ours] sweep: %d combinations on [%s]; stand still", int(list.size()), sec);
+    log("[ours] sweep: %d combinations (%s) on [%s]", int(list.size()), own ? "[OursSweep]" : "default", sec.c_str());
     for (int round = 1; !g_cancel; ++round)
     for (size_t i = 0; i < list.size() && !g_cancel; ++i) {
         { std::lock_guard<std::mutex> lock(g_lock); g_round = round; }
         const Combo& c = list[i];
-        const std::string name = label(c);
+        const std::string& name = c.name;
         { std::lock_guard<std::mutex> lock(g_lock); g_index = int(i) + 1; }
-        put("Network", "Model", c.model);
-        put(sec, "NRPasses", std::to_string(c.passes));
-        put(sec, "NRPassesMode", c.fast ? "fast" : "legacy");
-        char sc[16];
-        std::snprintf(sc, sizeof sc, "%.2f", double(c.scale));
-        put(sec, "NRResolutionScale", sc);
+        // back to the starting values first, so a combination sets only what it names
+        for (const Old& o : old) if (o.key != "OSD") {
+            if (o.value == "") WritePrivateProfileStringA(o.sec.c_str(), o.key.c_str(), nullptr, ini_path().c_str());
+            else put(o.sec.c_str(), o.key.c_str(), o.value);
+        }
+        for (const Set& st : c.sets) put(st.sec.c_str(), st.key.c_str(), st.value);
         // settle: the plugin re-reads within a second; a network change builds (can take a while)
         set_phase(name, "applying");
         if (!wait(3000)) break;
@@ -177,11 +223,10 @@ void round_thread() {
     nr::ours::profile::force(false);
     nr::ours::profile::set_tag("");
     // put back what the round changed
-    put("Network", "Model", old_model);
-    put("Network", "OSD", old_osd);
-    put(sec, "NRPasses", old_passes);
-    put(sec, "NRPassesMode", old_mode);
-    put(sec, "NRResolutionScale", old_scale);
+    for (const Old& o : old) {
+        if (o.value == "") WritePrivateProfileStringA(o.sec.c_str(), o.key.c_str(), nullptr, ini_path().c_str());
+        else put(o.sec.c_str(), o.key.c_str(), o.value);
+    }
     // the results, by frame rate
     std::vector<Result> rows;
     {
