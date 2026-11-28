@@ -45,8 +45,17 @@ void module_bounds(HMODULE m, uintptr_t& begin, uintptr_t& end) {
     end = base + static_cast<uintptr_t>(nt->OptionalHeader.SizeOfImage);
 }
 
+// Other modules whose crashes are ours to report (watch_module: AMD's FidelityFX runtime our modules drive)
+constexpr int kExtra = 8;
+std::atomic<uintptr_t> g_extra_begin[kExtra] = {}, g_extra_end[kExtra] = {};
+std::atomic<int> g_extra_n{0};
+
 bool in_our_modules(uintptr_t addr) {
-    return (addr >= g_self_begin && addr < g_self_end) || (addr >= g_host_begin && addr < g_host_end);
+    if ((addr >= g_self_begin && addr < g_self_end) || (addr >= g_host_begin && addr < g_host_end)) return true;
+    const int n = g_extra_n.load();
+    for (int i = 0; i < n && i < kExtra; ++i)
+        if (addr >= g_extra_begin[i].load() && addr < g_extra_end[i].load()) return true;
+    return false;
 }
 
 bool is_our_context(const EXCEPTION_RECORD* rec, const CONTEXT* ctx) {
@@ -60,7 +69,7 @@ bool is_our_context(const EXCEPTION_RECORD* rec, const CONTEXT* ctx) {
             const auto hi = reinterpret_cast<uintptr_t>(tib->StackBase);
             uintptr_t sp = static_cast<uintptr_t>(ctx->Rsp) & ~uintptr_t(7);
             if (sp >= lo && sp < hi) {
-                for (int i = 0; i < 32 && sp + 8 <= hi; ++i, sp += 8) {
+                for (int i = 0; i < 512 && sp + 8 <= hi; ++i, sp += 8) {
                     if (in_our_modules(*reinterpret_cast<const uintptr_t*>(sp))) return true;
                 }
             }
@@ -210,6 +219,20 @@ LONG WINAPI on_unhandled_exception(EXCEPTION_POINTERS* ep) {
 }  // namespace
 
 std::string where_address(const void* at) { return where(reinterpret_cast<DWORD64>(at)); }
+
+void watch_module(void* module) {
+    if (!module) return;
+    uintptr_t b = 0, e = 0;
+    module_bounds(static_cast<HMODULE>(module), b, e);
+    if (!b) return;
+    const int n = g_extra_n.load();
+    for (int i = 0; i < n && i < kExtra; ++i)
+        if (g_extra_begin[i].load() == b) return;
+    if (n >= kExtra) return;
+    g_extra_begin[n] = b;
+    g_extra_end[n] = e;
+    g_extra_n = n + 1;
+}
 
 void install_crash_watch(void* host_addr) {
     if (handler) return;

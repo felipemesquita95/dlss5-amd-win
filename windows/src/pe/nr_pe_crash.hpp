@@ -13,4 +13,6 @@ void install_crash_watch(void* host_addr = nullptr);
 void remove_crash_watch();
 // "module+0xoffset" of an address, or the bare address when it is in no module.
 std::string where_address(const void* at);
+// A module whose crashes are reported too (and a stack through it): AMD's FidelityFX DLLs our modules drive.
+void watch_module(void* module);
 }

@@ -583,8 +583,11 @@ std::shared_ptr<const Chain> chain_now() {
     const bool fsr2_changed = fsr2_now != fsr2_placement;
     fsr2_placement = fsr2_now;
     if (!file.poll(nr::u8::writable_ini_path(nr::pe::module_folder()), config) && current && !fsr2_changed) return current;
+    // a copy: forcing Present here must not stay in `config` once the FSR 2 route serves again (it did: after a loading
+    // screen without FSR 2 for a second, "before" layers stayed at Present until the file changed, at twice the cost)
+    nr::pe::ChainConfig placed = config;
     if (g_standalone && !fsr2_now) {
-        for (nr::pe::LayerConfig& lc : config.layers) {
+        for (nr::pe::LayerConfig& lc : placed.layers) {
             lc.placement = nr::pe::Placement::kPresent;
             if (lc.processing == nr::pe::Processing::kRenoDX) lc.renodx.values.present_guides = 2u;
         }
@@ -593,7 +596,7 @@ std::shared_ptr<const Chain> chain_now() {
     Chain& chain = *next;
     chain.version = current ? current->version : 0;
     std::string said;
-    for (const nr::pe::LayerConfig& l : config.layers) {
+    for (const nr::pe::LayerConfig& l : placed.layers) {
         if (!l.enabled) continue;
         Layer x{l, {}, -1};
         if (l.processing == nr::pe::Processing::kWilsjo2) {

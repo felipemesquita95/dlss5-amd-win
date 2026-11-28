@@ -20,6 +20,7 @@
 
 #include "ours/nr_ours_bridge.hpp"
 #include "nr_pe_config.hpp"
+#include "nr_pe_crash.hpp"
 #include "nr_pe_log.hpp"
 
 #include <d3d12.h>
@@ -254,6 +255,10 @@ IDXGISwapChain4* fg_create(ID3D12CommandQueue* queue, IDXGIFactory* factory, HWN
         log("[ours] frame generation: AMD's swap chain could not be made (code %u): the game's own is made instead", r);
         return nullptr;
     }
+    // a crash inside AMD's runtime is reported in the log too (with a minidump)
+    nr::pe::watch_module(g_api.dll);
+    nr::pe::watch_module(GetModuleHandleA("amd_fidelityfx_framegeneration_dx12.dll"));
+    nr::pe::watch_module(GetModuleHandleA("amd_fidelityfx_upscaler_dx12.dll"));
     if (g_fg_ctx) { g_retired.push_back({g_fg_ctx, 8}); g_fg_ctx = nullptr; }
     g_proxy = sc4;
     g_sc_ctx = ctx;
